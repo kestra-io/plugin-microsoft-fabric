@@ -104,6 +104,10 @@ public class Upload extends AbstractFabricConnection implements RunnableTask<Upl
 
     @Override
     public Output run(RunContext runContext) throws Exception {
+        return withProxyDiagnostics(runContext, () -> execute(runContext));
+    }
+
+    private Output execute(RunContext runContext) throws Exception {
         var rWorkspaceId = runContext.render(workspaceId).as(String.class).orElseThrow();
         var rItemId = runContext.render(itemId).as(String.class).orElseThrow();
         var rFilePath = stripLeadingSlash(runContext.render(filePath).as(String.class).orElseThrow());

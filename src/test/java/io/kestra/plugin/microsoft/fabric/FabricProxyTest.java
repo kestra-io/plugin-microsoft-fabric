@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 
 import java.net.Proxy;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 
@@ -84,8 +85,12 @@ class FabricProxyTest {
             var task = task(proxyTo(proxy.port(), "wrong").build());
             var client = task.oneLakeClient(runContextFactory.of(), stub);
 
-            assertThrows(Exception.class, () -> client.getFileSystemClient("ws").getFileClient("item/Files/a.csv").exists());
+            var start = System.nanoTime();
+            var e = assertThrows(Exception.class, () -> task.withProxyDiagnostics(runContextFactory.of(),
+                () -> client.getFileSystemClient("ws").getFileClient("item/Files/a.csv").exists()));
 
+            assertThat(e.getMessage(), allOf(containsString("proxy"), containsString("407"), containsString("proxy.password"), not(containsString("wrong"))));
+            assertThat(Duration.ofNanos(System.nanoTime() - start), lessThan(Duration.ofSeconds(15)));
             assertThat(proxy.authenticatedRequests(), empty());
             assertThat(proxy.challengedRequests(), not(empty()));
         }

@@ -72,7 +72,16 @@ public class AuthenticatedProxy implements AutoCloseable {
         try (socket) {
             var in = socket.getInputStream();
             var out = socket.getOutputStream();
+            var rejectedConnect = false;
             while (true) {
+                if (rejectedConnect) {
+                    // like Squid: the client starts TLS on the rejected tunnel and gets an HTML error page back
+                    in.read(new byte[8192]);
+                    var page = "<html><body><h1>400 Bad Request</h1></body></html>".getBytes(StandardCharsets.UTF_8);
+                    write(out, 400, "Bad Request", List.of("Content-Type: text/html", "Connection: close"), page);
+                    return;
+                }
+
                 var requestLine = readLine(in);
                 if (requestLine == null || requestLine.isBlank()) {
                     return;
@@ -93,13 +102,14 @@ public class AuthenticatedProxy implements AutoCloseable {
                 if (!expectedAuthorization.equals(headers.get("proxy-authorization"))) {
                     challenged.add(label);
                     write(out, 407, "Proxy Authentication Required", List.of("Proxy-Authenticate: Basic realm=\"test\""), new byte[0]);
+                    rejectedConnect = "CONNECT".equals(parts[0]);
                     continue;
                 }
 
                 authenticated.add(label);
                 if ("CONNECT".equals(parts[0])) {
-                    write(out, 403, "Forbidden", List.of("Connection: close"), new byte[0]);
-                    return;
+                    write(out, 403, "Forbidden", List.of(), new byte[0]);
+                    continue;
                 }
                 forward(out, parts[0], parts[1], headers, body);
             }

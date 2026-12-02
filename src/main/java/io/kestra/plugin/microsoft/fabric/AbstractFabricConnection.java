@@ -3,7 +3,16 @@ package io.kestra.plugin.microsoft.fabric;
 import com.azure.core.credential.TokenCredential;
 import com.azure.core.credential.TokenRequestContext;
 import com.azure.core.http.HttpClient;
+import com.azure.core.exception.HttpResponseException;
+import com.azure.core.http.HttpPipelinePosition;
 import com.azure.core.http.ProxyOptions;
+import com.azure.core.http.HttpPipelineCallContext;
+import com.azure.core.http.HttpPipelineNextPolicy;
+import com.azure.core.http.HttpResponse;
+import com.azure.core.http.policy.ExponentialBackoffOptions;
+import com.azure.core.http.policy.HttpPipelinePolicy;
+import com.azure.core.http.policy.RequestRetryCondition;
+import com.azure.core.http.policy.RetryOptions;
 import com.azure.core.http.netty.NettyAsyncHttpClientBuilder;
 import com.azure.identity.ClientSecretCredentialBuilder;
 import com.azure.identity.DefaultAzureCredentialBuilder;
@@ -16,15 +25,21 @@ import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.Task;
 import io.kestra.core.runners.RunContext;
 import io.swagger.v3.oas.annotations.media.Schema;
+import io.netty.handler.proxy.ProxyConnectException;
+import io.netty.handler.ssl.NotSslRecordException;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.ToString;
 import lombok.experimental.SuperBuilder;
 
+import reactor.core.publisher.Mono;
+
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.util.Optional;
+import java.util.concurrent.Callable;
+import java.util.function.Predicate;
 
 @SuperBuilder
 @ToString
@@ -75,11 +90,11 @@ public abstract class AbstractFabricConnection extends Task {
                 .tenantId(rTenantId)
                 .clientId(rClientId)
                 .clientSecret(rClientSecret);
-            azureHttpClient(runContext).ifPresent(builder::httpClient);
+            azureHttpClient(runContext).ifPresent(client -> builder.httpClient(client).retryOptions(proxyAwareRetryOptions()));
             return builder.build();
         }
         var builder = new DefaultAzureCredentialBuilder();
-        azureHttpClient(runContext).ifPresent(builder::httpClient);
+        azureHttpClient(runContext).ifPresent(client -> builder.httpClient(client).retryOptions(proxyAwareRetryOptions()));
         return builder.build();
     }
 
@@ -88,7 +103,84 @@ public abstract class AbstractFabricConnection extends Task {
             .endpoint(ONELAKE_ENDPOINT)
             .credential(credential);
         azureHttpClient(runContext).ifPresent(builder::httpClient);
+        renderProxy(runContext).ifPresent(rProxy -> builder.addPolicy(failFastOnProxyFailure(rProxy)));
         return builder.buildClient();
+    }
+
+    /**
+     * Rethrows a proxy or tunnel failure with an actionable message, since the raw Netty error
+     * (e.g. NotSslRecordException on the proxy's error page) never mentions the proxy.
+     */
+    protected <T> T withProxyDiagnostics(RunContext runContext, Callable<T> call) throws Exception {
+        try {
+            return call.call();
+        } catch (ProxyConnectionException e) {
+            throw e;
+        } catch (Exception e) {
+            if (proxy != null && isProxyFailure(e)) {
+                throw proxyConnectionException(renderProxy(runContext).orElse(null), e);
+            }
+            throw e;
+        }
+    }
+
+    private static ProxyConnectionException proxyConnectionException(RenderedProxy rProxy, Throwable cause) {
+        var where = rProxy == null ? "" : " " + rProxy.address() + ":" + rProxy.port();
+        return new ProxyConnectionException(
+            "Could not connect through the proxy" + where + ": the proxy rejected the request or the credentials (HTTP 407). "
+                + "Check proxy.username and proxy.password.", cause);
+    }
+
+    /**
+     * The storage client retries a failed tunnel for about a minute on its own retry policy, which does not
+     * accept a retry condition: convert the failure inside each attempt into a non-retryable exception.
+     */
+    private static HttpPipelinePolicy failFastOnProxyFailure(RenderedProxy rProxy) {
+        return new HttpPipelinePolicy() {
+            @Override
+            public Mono<HttpResponse> process(HttpPipelineCallContext context, HttpPipelineNextPolicy next) {
+                return next.process().onErrorMap(AbstractFabricConnection::isProxyFailure, e -> proxyConnectionException(rProxy, e));
+            }
+
+            @Override
+            public HttpPipelinePosition getPipelinePosition() {
+                return HttpPipelinePosition.PER_RETRY;
+            }
+        };
+    }
+
+    protected static class ProxyConnectionException extends IllegalStateException {
+        ProxyConnectionException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    private static boolean isProxyFailure(Throwable throwable) {
+        for (var t = throwable; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof ProxyConnectException || t instanceof NotSslRecordException) {
+                return true;
+            }
+            if (t instanceof HttpResponseException h && h.getResponse() != null && h.getResponse().getStatusCode() == 407) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Same default retry behaviour as the SDK, except a proxy failure is never retried. */
+    private static RetryOptions proxyAwareRetryOptions() {
+        Predicate<RequestRetryCondition> condition = c -> {
+            if (c.getThrowable() != null) {
+                return !isProxyFailure(c.getThrowable());
+            }
+            var response = c.getResponse();
+            if (response == null) {
+                return false;
+            }
+            var status = response.getStatusCode();
+            return status == 408 || status == 429 || (status >= 500 && status != 501 && status != 505);
+        };
+        return new RetryOptions(new ExponentialBackoffOptions()).setShouldRetryCondition(condition);
     }
 
     protected Optional<HttpClient> azureHttpClient(RunContext runContext) throws IllegalVariableEvaluationException {
@@ -141,12 +233,12 @@ public abstract class AbstractFabricConnection extends Task {
     protected String bearerToken(RunContext runContext) throws Exception {
         var cred = credentials(runContext);
         var ctx = new TokenRequestContext().addScopes("https://api.fabric.microsoft.com/.default");
-        return cred.getTokenSync(ctx).getToken();
+        return withProxyDiagnostics(runContext, () -> cred.getTokenSync(ctx).getToken());
     }
 
     protected String warehouseToken(RunContext runContext) throws Exception {
         var cred = credentials(runContext);
         var ctx = new TokenRequestContext().addScopes("https://database.windows.net/.default");
-        return cred.getTokenSync(ctx).getToken();
+        return withProxyDiagnostics(runContext, () -> cred.getTokenSync(ctx).getToken());
     }
 }
