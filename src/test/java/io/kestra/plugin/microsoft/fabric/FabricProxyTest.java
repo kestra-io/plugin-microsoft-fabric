@@ -60,6 +60,7 @@ class FabricProxyTest {
                 credentials.getTokenSync(new TokenRequestContext().addScopes("https://api.fabric.microsoft.com/.default")));
 
             assertThat(proxy.authenticatedRequests(), hasItem(containsString("CONNECT login.microsoftonline.com:443")));
+            assertThat(proxy.challengedRequests(), empty());
         }
     }
 
@@ -73,7 +74,8 @@ class FabricProxyTest {
 
             assertThrows(Exception.class, () -> client.getFileSystemClient("ws").getFileClient("item/Files/a.csv").exists());
 
-            assertThat(proxy.authenticatedRequests(), hasItem(matchesPattern("CONNECT onelake\\.(dfs|blob)\\.fabric\\.microsoft\\.com:443")));
+            assertThat(proxy.challengedRequests(), empty());
+            assertThat(proxy.authenticatedRequests().stream().filter(r -> r.startsWith("CONNECT onelake.")).toList().size(), allOf(greaterThanOrEqualTo(1), lessThanOrEqualTo(2)));
         }
     }
 
@@ -90,9 +92,9 @@ class FabricProxyTest {
                 () -> client.getFileSystemClient("ws").getFileClient("item/Files/a.csv").exists()));
 
             assertThat(e.getMessage(), allOf(containsString("proxy"), containsString("407"), containsString("proxy.password"), not(containsString("wrong"))));
-            assertThat(Duration.ofNanos(System.nanoTime() - start), lessThan(Duration.ofSeconds(15)));
+            assertThat(Duration.ofNanos(System.nanoTime() - start), lessThan(Duration.ofSeconds(10)));
             assertThat(proxy.authenticatedRequests(), empty());
-            assertThat(proxy.challengedRequests(), not(empty()));
+            assertThat(proxy.challengedRequests().size(), lessThanOrEqualTo(2));
         }
     }
 
