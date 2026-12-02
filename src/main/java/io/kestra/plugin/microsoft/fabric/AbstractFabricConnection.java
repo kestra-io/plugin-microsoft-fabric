@@ -1,5 +1,6 @@
 package io.kestra.plugin.microsoft.fabric;
 
+import com.azure.core.credential.AccessToken;
 import com.azure.core.credential.TokenCredential;
 import com.azure.core.credential.TokenRequestContext;
 import com.azure.core.http.HttpClient;
@@ -102,11 +103,12 @@ public abstract class AbstractFabricConnection extends Task {
     }
 
     protected DataLakeServiceClient oneLakeClient(RunContext runContext, TokenCredential credential) throws Exception {
+        var rProxy = renderProxy(runContext);
         var builder = new DataLakeServiceClientBuilder()
             .endpoint(ONELAKE_ENDPOINT)
-            .credential(credential);
+            .credential(rProxy.map(p -> failFastOnProxyFailure(credential, p)).orElse(credential));
         azureHttpClient(runContext).ifPresent(builder::httpClient);
-        renderProxy(runContext).ifPresent(rProxy -> builder.addPolicy(failFastOnProxyFailure(rProxy)));
+        rProxy.ifPresent(p -> builder.addPolicy(failFastOnProxyFailure(p)));
         return builder.buildClient();
     }
 
@@ -141,6 +143,29 @@ public abstract class AbstractFabricConnection extends Task {
      * accept a retry condition and walks the cause chain for an IOException: convert the failure inside each
      * attempt into an exception that carries no cause.
      */
+    private static TokenCredential failFastOnProxyFailure(TokenCredential delegate, RenderedProxy rProxy) {
+        return new TokenCredential() {
+            @Override
+            public Mono<AccessToken> getToken(TokenRequestContext context) {
+                return delegate.getToken(context).onErrorMap(AbstractFabricConnection::isProxyFailure, e -> mapped(e));
+            }
+
+            @Override
+            public AccessToken getTokenSync(TokenRequestContext context) {
+                try {
+                    return delegate.getTokenSync(context);
+                } catch (RuntimeException e) {
+                    throw isProxyFailure(e) ? mapped(e) : e;
+                }
+            }
+
+            private ProxyConnectionException mapped(Throwable e) {
+                LOG.debug("Proxy connection failure", e);
+                return proxyConnectionException(rProxy, null);
+            }
+        };
+    }
+
     private static HttpPipelinePolicy failFastOnProxyFailure(RenderedProxy rProxy) {
         return new HttpPipelinePolicy() {
             @Override

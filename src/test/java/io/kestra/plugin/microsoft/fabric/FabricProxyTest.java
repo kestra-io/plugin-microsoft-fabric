@@ -99,6 +99,24 @@ class FabricProxyTest {
     }
 
     @Test
+    void oneLakeTokenStep_withWrongPassword_failsFast() throws Exception {
+        try (var proxy = new AuthenticatedProxy("user", "pass")) {
+            var task = task(proxyTo(proxy.port(), "wrong").build());
+            var runContext = runContextFactory.of();
+            var client = task.oneLakeClient(runContext, task.credentials(runContext));
+
+            var start = System.nanoTime();
+            var e = assertThrows(Exception.class, () -> task.withProxyDiagnostics(runContext,
+                () -> client.getFileSystemClient("ws").getFileClient("item/Files/a.csv").exists()));
+
+            assertThat(e.getMessage(), allOf(containsString("proxy"), containsString("407"), containsString("proxy.password"), not(containsString("wrong"))));
+            assertThat(Duration.ofNanos(System.nanoTime() - start), lessThan(Duration.ofSeconds(10)));
+            assertThat(proxy.authenticatedRequests(), empty());
+            assertThat(proxy.challengedRequests().stream().filter(r -> r.contains("login.microsoftonline.com")).toList().size(), lessThanOrEqualTo(6));
+        }
+    }
+
+    @Test
     void noProxy_orEmptyAddress_meansNoProxy() throws Exception {
         var runContext = runContextFactory.of();
 
