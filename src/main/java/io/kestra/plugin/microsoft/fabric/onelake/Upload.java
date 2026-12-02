@@ -1,7 +1,6 @@
 package io.kestra.plugin.microsoft.fabric.onelake;
 
 import com.azure.core.util.BinaryData;
-import com.azure.storage.file.datalake.DataLakeServiceClientBuilder;
 import io.kestra.core.models.annotations.Example;
 import io.kestra.core.models.annotations.Metric;
 import io.kestra.core.models.annotations.Plugin;
@@ -43,6 +42,31 @@ import java.net.URI;
                     filePath: "data/myfile.csv"
                     from: "{{ outputs.previous_task.uri }}"
                 """
+        ),
+        @Example(
+            title = "Upload a file through an authenticated HTTP proxy",
+            full = true,
+            code = """
+                id: fabric_onelake_upload_proxy
+                namespace: company.team
+
+                tasks:
+                  - id: upload_file
+                    type: io.kestra.plugin.microsoft.fabric.onelake.Upload
+                    tenantId: "{{ secret('FABRIC_TENANT_ID') }}"
+                    clientId: "{{ secret('FABRIC_CLIENT_ID') }}"
+                    clientSecret: "{{ secret('FABRIC_CLIENT_SECRET') }}"
+                    workspaceId: "your-workspace-id"
+                    itemId: "your-lakehouse-item-id"
+                    filePath: "data/myfile.csv"
+                    from: "{{ outputs.previous_task.uri }}"
+                    proxy:
+                      type: HTTP
+                      address: proxy.example.com
+                      port: 3128
+                      username: "{{ secret('PROXY_USERNAME') }}"
+                      password: "{{ secret('PROXY_PASSWORD') }}"
+                """
         )
     },
     metrics = {
@@ -57,8 +81,6 @@ import java.net.URI;
         """
 )
 public class Upload extends AbstractFabricConnection implements RunnableTask<Upload.Output> {
-
-    private static final String ONELAKE_ENDPOINT = "https://onelake.dfs.fabric.microsoft.com";
 
     @Schema(title = "Workspace ID", description = "Microsoft Fabric workspace GUID")
     @NotNull
@@ -87,11 +109,7 @@ public class Upload extends AbstractFabricConnection implements RunnableTask<Upl
         var rFilePath = stripLeadingSlash(runContext.render(filePath).as(String.class).orElseThrow());
         var rFrom = runContext.render(from).as(String.class).orElseThrow();
 
-        var credential = credentials(runContext);
-        var serviceClient = new DataLakeServiceClientBuilder()
-            .endpoint(ONELAKE_ENDPOINT)
-            .credential(credential)
-            .buildClient();
+        var serviceClient = oneLakeClient(runContext, credentials(runContext));
 
         var fsClient = serviceClient.getFileSystemClient(rWorkspaceId);
         var fileClient = fsClient.getFileClient(rItemId + "/Files/" + rFilePath);

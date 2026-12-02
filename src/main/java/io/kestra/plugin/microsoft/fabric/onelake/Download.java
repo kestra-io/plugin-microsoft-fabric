@@ -1,6 +1,5 @@
 package io.kestra.plugin.microsoft.fabric.onelake;
 
-import com.azure.storage.file.datalake.DataLakeServiceClientBuilder;
 import io.kestra.core.models.annotations.Example;
 import io.kestra.core.models.annotations.Metric;
 import io.kestra.core.models.annotations.Plugin;
@@ -56,8 +55,6 @@ import java.net.URI;
 )
 public class Download extends AbstractFabricConnection implements RunnableTask<Download.Output> {
 
-    private static final String ONELAKE_ENDPOINT = "https://onelake.dfs.fabric.microsoft.com";
-
     @Schema(title = "Workspace ID", description = "Microsoft Fabric workspace GUID")
     @NotNull
     @PluginProperty(group = "main")
@@ -79,11 +76,7 @@ public class Download extends AbstractFabricConnection implements RunnableTask<D
         var rItemId = runContext.render(itemId).as(String.class).orElseThrow();
         var rFilePath = stripLeadingSlash(runContext.render(filePath).as(String.class).orElseThrow());
 
-        var credential = credentials(runContext);
-        var serviceClient = new DataLakeServiceClientBuilder()
-            .endpoint(ONELAKE_ENDPOINT)
-            .credential(credential)
-            .buildClient();
+        var serviceClient = oneLakeClient(runContext, credentials(runContext));
 
         var fsClient = serviceClient.getFileSystemClient(rWorkspaceId);
         var fileClient = fsClient.getFileClient(rItemId + "/Files/" + rFilePath);

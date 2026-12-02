@@ -105,6 +105,14 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
         return FABRIC_API_BASE;
     }
 
+    private HttpConfiguration httpConfiguration(RunContext runContext) throws Exception {
+        var builder = HttpConfiguration.builder();
+        if (renderProxy(runContext).isPresent()) {
+            builder.proxy(proxy);
+        }
+        return builder.build();
+    }
+
     protected String resolveToken(RunContext runContext) throws Exception {
         return bearerToken(runContext);
     }
@@ -155,7 +163,7 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
 
     private void cancelJobInstance(RunContext runContext, String jobInstanceUrl, String jobInstanceId, String token) {
         var logger = runContext.logger();
-        try (var client = HttpClient.builder().runContext(runContext).configuration(HttpConfiguration.builder().build()).build()) {
+        try (var client = HttpClient.builder().runContext(runContext).configuration(httpConfiguration(runContext)).build()) {
             var response = client.request(HttpRequest.builder()
                 .uri(URI.create(jobInstanceUrl + "/cancel"))
                 .method("POST")
@@ -203,7 +211,7 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
         var body = Map.of("executionData", Map.of("parameters", rParameters));
 
         String locationHeader;
-        try (var client = HttpClient.builder().runContext(runContext).configuration(HttpConfiguration.builder().build()).build()) {
+        try (var client = HttpClient.builder().runContext(runContext).configuration(httpConfiguration(runContext)).build()) {
             var request = HttpRequest.builder()
                 .uri(startUrl)
                 .method("POST")
@@ -270,7 +278,7 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
 
     private String pollStatus(RunContext runContext, String locationUrl, String token) throws Exception {
         var mapper = JacksonMapper.ofJson();
-        try (var client = HttpClient.builder().runContext(runContext).configuration(HttpConfiguration.builder().build()).build()) {
+        try (var client = HttpClient.builder().runContext(runContext).configuration(httpConfiguration(runContext)).build()) {
             while (true) {
                 var request = HttpRequest.builder()
                     .uri(URI.create(locationUrl))

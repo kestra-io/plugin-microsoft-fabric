@@ -35,6 +35,29 @@ import lombok.experimental.SuperBuilder;
                     parameters:
                       myParam: "myValue"
                 """
+        ),
+        @Example(
+            title = "Run a pipeline through an authenticated HTTP proxy",
+            full = true,
+            code = """
+                id: fabric_pipeline_run_proxy
+                namespace: company.team
+
+                tasks:
+                  - id: run_pipeline
+                    type: io.kestra.plugin.microsoft.fabric.data.engineering.RunPipeline
+                    tenantId: "{{ secret('FABRIC_TENANT_ID') }}"
+                    clientId: "{{ secret('FABRIC_CLIENT_ID') }}"
+                    clientSecret: "{{ secret('FABRIC_CLIENT_SECRET') }}"
+                    workspaceId: "your-workspace-id"
+                    pipelineId: "your-pipeline-id"
+                    proxy:
+                      type: HTTP
+                      address: proxy.example.com
+                      port: 3128
+                      username: "{{ secret('PROXY_USERNAME') }}"
+                      password: "{{ secret('PROXY_PASSWORD') }}"
+                """
         )
     }
 )
