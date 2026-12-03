@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
@@ -11,9 +12,12 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -34,7 +38,7 @@ public class AuthenticatedProxy implements AutoCloseable {
     public AuthenticatedProxy(String username, String password) throws IOException {
         this.expectedAuthorization = "Basic " + Base64.getEncoder()
             .encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
-        this.server = new ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress());
+        this.server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         Thread.ofVirtual().name("test-proxy-accept").start(this::acceptLoop);
     }
 
@@ -87,7 +91,7 @@ public class AuthenticatedProxy implements AutoCloseable {
                     return;
                 }
 
-                var headers = new java.util.LinkedHashMap<String, String>();
+                var headers = new LinkedHashMap<String, String>();
                 String line;
                 while ((line = readLine(in)) != null && !line.isEmpty()) {
                     var idx = line.indexOf(':');
@@ -118,7 +122,7 @@ public class AuthenticatedProxy implements AutoCloseable {
         }
     }
 
-    private void forward(OutputStream out, String method, String target, java.util.Map<String, String> headers, byte[] body) throws Exception {
+    private void forward(OutputStream out, String method, String target, Map<String, String> headers, byte[] body) throws Exception {
         var builder = HttpRequest.newBuilder(URI.create(target))
             .method(method, body.length == 0 ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
         headers.forEach((name, value) -> {
@@ -128,7 +132,7 @@ public class AuthenticatedProxy implements AutoCloseable {
         });
 
         var response = upstream.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
-        var responseHeaders = new java.util.ArrayList<String>();
+        var responseHeaders = new ArrayList<String>();
         response.headers().firstValue("Content-Type").ifPresent(v -> responseHeaders.add("Content-Type: " + v));
         response.headers().firstValue("Location").ifPresent(v -> responseHeaders.add("Location: " + v));
         write(out, response.statusCode(), "Proxied", responseHeaders, response.body());

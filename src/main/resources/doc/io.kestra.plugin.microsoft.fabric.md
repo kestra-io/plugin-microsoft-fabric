@@ -10,7 +10,7 @@ Power BI dataset refresh uses the Power BI REST API's authentication resource/sc
 
 ### Proxy
 
-OneLake, Data Engineering and Warehouse tasks accept a `proxy` property (`type`, `address`, `port`, `username`, `password`) for token requests, OneLake and the Fabric REST API. `type` must be `HTTP` or `SOCKS` once `address` is set. The Warehouse SQL connection itself is not proxied, and Power BI tasks use `options.proxy`.
+OneLake, Data Engineering and Warehouse tasks accept a `proxy` property (`type`, `address`, `port`, `username`, `password`) for token requests, OneLake and the Fabric REST API. `type` must be `HTTP` or `SOCKS` once `address` is set (`SOCKS` is not supported by Data Engineering tasks). The managed identity endpoint and loopback addresses bypass the proxy. The Warehouse SQL connection itself is not proxied, and Power BI tasks use `options.proxy`.
 
 ## Tasks
 

@@ -3,17 +3,18 @@ package io.kestra.plugin.microsoft.fabric;
 import com.azure.core.credential.AccessToken;
 import com.azure.core.credential.TokenCredential;
 import com.azure.core.credential.TokenRequestContext;
-import com.azure.core.http.HttpClient;
 import com.azure.core.exception.HttpResponseException;
-import com.azure.core.http.HttpPipelinePosition;
+import com.azure.core.http.HttpClient;
 import com.azure.core.http.HttpPipelineCallContext;
 import com.azure.core.http.HttpPipelineNextPolicy;
+import com.azure.core.http.HttpPipelinePosition;
 import com.azure.core.http.HttpResponse;
+import com.azure.core.http.netty.NettyAsyncHttpClientBuilder;
 import com.azure.core.http.policy.ExponentialBackoffOptions;
 import com.azure.core.http.policy.HttpPipelinePolicy;
 import com.azure.core.http.policy.RequestRetryCondition;
 import com.azure.core.http.policy.RetryOptions;
-import com.azure.core.http.netty.NettyAsyncHttpClientBuilder;
+import com.azure.core.util.Configuration;
 import com.azure.identity.ClientSecretCredentialBuilder;
 import com.azure.identity.DefaultAzureCredentialBuilder;
 import com.azure.storage.file.datalake.DataLakeServiceClient;
@@ -24,16 +25,14 @@ import io.kestra.core.models.annotations.PluginProperty;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.Task;
 import io.kestra.core.runners.RunContext;
-import io.swagger.v3.oas.annotations.media.Schema;
 import io.netty.handler.proxy.ProxyConnectException;
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.ToString;
 import lombok.experimental.SuperBuilder;
-
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
 import reactor.netty.transport.ProxyProvider;
 
@@ -50,8 +49,8 @@ import java.util.function.Predicate;
 @NoArgsConstructor
 public abstract class AbstractFabricConnection extends Task {
 
-    private static final Logger LOG = LoggerFactory.getLogger(AbstractFabricConnection.class);
-
+    // Matched as a regex by reactor-netty: managed identity (IMDS) and loopback endpoints must stay direct.
+    private static final String NON_PROXY_HOSTS = "169\\.254\\.169\\.254|localhost|127\\.0\\.0\\.1|::1|0:0:0:0:0:0:0:1";
     private static final String ONELAKE_ENDPOINT = "https://onelake.dfs.fabric.microsoft.com";
 
     @Schema(title = "Tenant ID", description = "Azure Active Directory tenant ID for authentication")
@@ -75,6 +74,8 @@ public abstract class AbstractFabricConnection extends Task {
             Proxy used to reach Microsoft Entra ID (token requests), OneLake and the Data Engineering REST API.
             The proxy only applies when `address` is set; `port` is then required and `type` must be `HTTP` or `SOCKS`
             (the default `DIRECT` is rejected). Username and password are used only when both are set.
+            `SOCKS` is supported for token requests and OneLake only: Data Engineering tasks require `type: HTTP`.
+            The managed identity endpoint (169.254.169.254) and loopback addresses always bypass the proxy.
 
             The Warehouse SQL connection of the `Query` task does not use the proxy, only its token request does.
             With `DefaultAzureCredential`, the process-based sources (Azure CLI, Azure PowerShell, azd) are not proxied.
@@ -103,19 +104,17 @@ public abstract class AbstractFabricConnection extends Task {
     }
 
     protected DataLakeServiceClient oneLakeClient(RunContext runContext, TokenCredential credential) throws Exception {
+        var logger = runContext.logger();
         var rProxy = renderProxy(runContext);
         var builder = new DataLakeServiceClientBuilder()
             .endpoint(ONELAKE_ENDPOINT)
-            .credential(rProxy.map(p -> failFastOnProxyFailure(credential, p)).orElse(credential));
+            .credential(rProxy.map(p -> failFastOnProxyFailure(credential, p, logger)).orElse(credential));
         azureHttpClient(runContext).ifPresent(builder::httpClient);
-        rProxy.ifPresent(p -> builder.addPolicy(failFastOnProxyFailure(p)));
+        rProxy.ifPresent(p -> builder.addPolicy(failFastOnProxyFailure(p, logger)));
         return builder.buildClient();
     }
 
-    /**
-     * Rethrows a proxy or tunnel failure with an actionable message, since the raw Netty error
-     * (e.g. NotSslRecordException on the proxy's error page) never mentions the proxy.
-     */
+    /** Rethrows a proxy or tunnel failure with a message naming the proxy instead of the raw Netty error. */
     protected <T> T withProxyDiagnostics(RunContext runContext, Callable<T> call) throws Exception {
         try {
             return call.call();
@@ -125,17 +124,43 @@ public abstract class AbstractFabricConnection extends Task {
             }
             if (proxy != null && isProxyFailure(e)) {
                 runContext.logger().debug("Proxy connection failure", e);
-                throw proxyConnectionException(renderProxy(runContext).orElse(null), null);
+                throw proxyConnectionException(renderProxy(runContext).orElse(null), e);
             }
             throw e;
         }
     }
 
-    private static ProxyConnectionException proxyConnectionException(RenderedProxy rProxy, Throwable cause) {
+    /** The returned exception deliberately has no cause: the retry policies walk it looking for an IOException. */
+    private static ProxyConnectionException proxyConnectionException(RenderedProxy rProxy, Throwable original) {
         var where = rProxy == null ? "" : " " + rProxy.address() + ":" + rProxy.port();
-        return new ProxyConnectionException(
-            "Could not connect through the proxy" + where + ": the proxy refused the connection, most likely because of its credentials (HTTP 407). "
-                + "Check proxy.username and proxy.password.", cause);
+        if (isProxyAuthenticationFailure(original)) {
+            return new ProxyConnectionException("Could not connect through the proxy" + where
+                + ": the proxy rejected the credentials (HTTP 407). Check proxy.username and proxy.password.");
+        }
+        return new ProxyConnectionException("Could not connect through the proxy" + where + ": " + shortReason(original));
+    }
+
+    private static String shortReason(Throwable throwable) {
+        for (var t = throwable; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof ProxyConnectException && t.getMessage() != null) {
+                var message = t.getMessage();
+                var idx = message.lastIndexOf("status:");
+                return (idx >= 0 ? message.substring(idx) : message).strip();
+            }
+        }
+        return "the proxy refused the connection";
+    }
+
+    private static boolean isProxyAuthenticationFailure(Throwable throwable) {
+        for (var t = throwable; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof ProxyConnectException && t.getMessage() != null && t.getMessage().contains("status: 407")) {
+                return true;
+            }
+            if (t instanceof HttpResponseException h && h.getResponse() != null && h.getResponse().getStatusCode() == 407) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -143,11 +168,11 @@ public abstract class AbstractFabricConnection extends Task {
      * accept a retry condition and walks the cause chain for an IOException: convert the failure inside each
      * attempt into an exception that carries no cause.
      */
-    private static TokenCredential failFastOnProxyFailure(TokenCredential delegate, RenderedProxy rProxy) {
+    private static TokenCredential failFastOnProxyFailure(TokenCredential delegate, RenderedProxy rProxy, Logger logger) {
         return new TokenCredential() {
             @Override
             public Mono<AccessToken> getToken(TokenRequestContext context) {
-                return delegate.getToken(context).onErrorMap(AbstractFabricConnection::isProxyFailure, e -> mapped(e));
+                return delegate.getToken(context).onErrorMap(AbstractFabricConnection::isProxyFailure, this::mapped);
             }
 
             @Override
@@ -160,19 +185,19 @@ public abstract class AbstractFabricConnection extends Task {
             }
 
             private ProxyConnectionException mapped(Throwable e) {
-                LOG.debug("Proxy connection failure", e);
-                return proxyConnectionException(rProxy, null);
+                logger.debug("Proxy connection failure", e);
+                return proxyConnectionException(rProxy, e);
             }
         };
     }
 
-    private static HttpPipelinePolicy failFastOnProxyFailure(RenderedProxy rProxy) {
+    private static HttpPipelinePolicy failFastOnProxyFailure(RenderedProxy rProxy, Logger logger) {
         return new HttpPipelinePolicy() {
             @Override
             public Mono<HttpResponse> process(HttpPipelineCallContext context, HttpPipelineNextPolicy next) {
                 return next.process().onErrorMap(AbstractFabricConnection::isProxyFailure, e -> {
-                    LOG.debug("Proxy connection failure", e);
-                    return proxyConnectionException(rProxy, null);
+                    logger.debug("Proxy connection failure", e);
+                    return proxyConnectionException(rProxy, e);
                 });
             }
 
@@ -184,8 +209,8 @@ public abstract class AbstractFabricConnection extends Task {
     }
 
     protected static class ProxyConnectionException extends RuntimeException {
-        ProxyConnectionException(String message, Throwable cause) {
-            super(message, cause);
+        ProxyConnectionException(String message) {
+            super(message);
         }
     }
 
@@ -231,8 +256,10 @@ public abstract class AbstractFabricConnection extends Task {
                 if (rProxy.username() != null && rProxy.password() != null) {
                     builder.username(rProxy.username()).password(user -> rProxy.password());
                 }
+                builder.nonProxyHosts(NON_PROXY_HOSTS);
             });
-            return new NettyAsyncHttpClientBuilder(reactorClient).build();
+            // build() would otherwise read HTTP(S)_PROXY from the global configuration and override the task proxy
+            return new NettyAsyncHttpClientBuilder(reactorClient).configuration(Configuration.NONE).build();
         });
     }
 

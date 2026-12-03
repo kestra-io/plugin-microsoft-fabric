@@ -97,4 +97,25 @@ class RunPipelineProxyTest {
             assertThat(proxy.authenticatedRequests(), empty());
         }
     }
+
+    @Test
+    void socksProxy_isRejected() {
+        var task = TestableRunPipeline.builder()
+            .id(UUID.randomUUID().toString())
+            .type(RunPipeline.class.getName())
+            .workspaceId(Property.ofValue("ws"))
+            .pipelineId(Property.ofValue("pipeline"))
+            .fabricApiBaseOverride("http://localhost:" + wireMock.port() + "/v1")
+            .fakeToken("test-token")
+            .proxy(ProxyConfiguration.builder()
+                .type(Property.ofValue(Proxy.Type.SOCKS))
+                .address(Property.ofValue("127.0.0.1"))
+                .port(Property.ofValue(1080))
+                .build())
+            .build();
+
+        var e = assertThrows(IllegalArgumentException.class, () -> task.run(runContextFactory.of()));
+
+        assertThat(e.getMessage(), containsString("proxy.type: HTTP"));
+    }
 }

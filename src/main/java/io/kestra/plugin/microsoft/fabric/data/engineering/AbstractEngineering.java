@@ -16,6 +16,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
 
+import java.net.Proxy;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
@@ -107,7 +108,11 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
 
     private HttpConfiguration httpConfiguration(RunContext runContext) throws Exception {
         var builder = HttpConfiguration.builder();
-        if (renderProxy(runContext).isPresent()) {
+        var rProxy = renderProxy(runContext);
+        if (rProxy.isPresent()) {
+            if (rProxy.get().type() == Proxy.Type.SOCKS) {
+                throw new IllegalArgumentException("Data Engineering tasks only support an HTTP proxy (proxy.type: HTTP)");
+            }
             builder.proxy(proxy);
         }
         return builder.build();
@@ -203,6 +208,8 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
         if (isCancelled.get()) {
             throw new KilledException("Task was killed before the " + jobType + " job was submitted");
         }
+
+        httpConfiguration(runContext);
 
         var token = resolveToken(runContext);
         var startUrl = URI.create(fabricApiBase() + "/workspaces/" + rWorkspaceId

@@ -3,6 +3,7 @@ package io.kestra.plugin.microsoft.fabric;
 import com.azure.core.credential.AccessToken;
 import com.azure.core.credential.TokenCredential;
 import com.azure.core.credential.TokenRequestContext;
+import com.azure.core.util.Configuration;
 import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
@@ -113,6 +114,27 @@ class FabricProxyTest {
             assertThat(Duration.ofNanos(System.nanoTime() - start), lessThan(Duration.ofSeconds(10)));
             assertThat(proxy.authenticatedRequests(), empty());
             assertThat(proxy.challengedRequests().stream().filter(r -> r.contains("login.microsoftonline.com")).toList().size(), lessThanOrEqualTo(6));
+        }
+    }
+
+    @Test
+    void environmentProxy_doesNotOverrideTaskProxy() throws Exception {
+        var configuration = Configuration.getGlobalConfiguration();
+        try (var taskProxy = new AuthenticatedProxy("user", "pass"); var envProxy = new AuthenticatedProxy("other", "other")) {
+            configuration.put("HTTPS_PROXY", "http://127.0.0.1:" + envProxy.port());
+            configuration.put("HTTP_PROXY", "http://127.0.0.1:" + envProxy.port());
+
+            var task = task(proxyTo(taskProxy.port(), "pass").build());
+            var client = task.oneLakeClient(runContextFactory.of(), ctx -> Mono.just(new AccessToken("fake-token", OffsetDateTime.now().plusHours(1))));
+
+            assertThrows(Exception.class, () -> client.getFileSystemClient("ws").getFileClient("item/Files/a.csv").exists());
+
+            assertThat(taskProxy.authenticatedRequests(), not(empty()));
+            assertThat(envProxy.authenticatedRequests(), empty());
+            assertThat(envProxy.challengedRequests(), empty());
+        } finally {
+            configuration.remove("HTTPS_PROXY");
+            configuration.remove("HTTP_PROXY");
         }
     }
 
