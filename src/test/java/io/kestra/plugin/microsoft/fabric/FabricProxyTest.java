@@ -121,8 +121,10 @@ class FabricProxyTest {
     void environmentProxy_doesNotOverrideTaskProxy() throws Exception {
         var configuration = Configuration.getGlobalConfiguration();
         try (var taskProxy = new AuthenticatedProxy("user", "pass"); var envProxy = new AuthenticatedProxy("other", "other")) {
-            configuration.put("HTTPS_PROXY", "http://127.0.0.1:" + envProxy.port());
-            configuration.put("HTTP_PROXY", "http://127.0.0.1:" + envProxy.port());
+            configuration.put("https.proxyHost", "127.0.0.1");
+            configuration.put("https.proxyPort", String.valueOf(envProxy.port()));
+            configuration.put("http.proxyHost", "127.0.0.1");
+            configuration.put("http.proxyPort", String.valueOf(envProxy.port()));
 
             var task = task(proxyTo(taskProxy.port(), "pass").build());
             var client = task.oneLakeClient(runContextFactory.of(), ctx -> Mono.just(new AccessToken("fake-token", OffsetDateTime.now().plusHours(1))));
@@ -133,8 +135,10 @@ class FabricProxyTest {
             assertThat(envProxy.authenticatedRequests(), empty());
             assertThat(envProxy.challengedRequests(), empty());
         } finally {
-            configuration.remove("HTTPS_PROXY");
-            configuration.remove("HTTP_PROXY");
+            configuration.remove("https.proxyHost");
+            configuration.remove("https.proxyPort");
+            configuration.remove("http.proxyHost");
+            configuration.remove("http.proxyPort");
         }
     }
 

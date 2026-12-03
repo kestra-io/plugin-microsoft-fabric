@@ -137,7 +137,8 @@ public abstract class AbstractFabricConnection extends Task {
             return new ProxyConnectionException("Could not connect through the proxy" + where
                 + ": the proxy rejected the credentials (HTTP 407). Check proxy.username and proxy.password.");
         }
-        return new ProxyConnectionException("Could not connect through the proxy" + where + ": " + shortReason(original));
+        return new ProxyConnectionException("Could not connect through the proxy" + where + ": " + shortReason(original)
+            + ". Check that the proxy allows HTTPS CONNECT to the Microsoft Entra ID and Fabric hosts.");
     }
 
     private static String shortReason(Throwable throwable) {
