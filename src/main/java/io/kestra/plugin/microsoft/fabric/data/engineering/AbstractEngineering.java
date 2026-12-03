@@ -16,6 +16,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
 
+import java.net.Proxy;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
@@ -105,6 +106,18 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
         return FABRIC_API_BASE;
     }
 
+    private HttpConfiguration httpConfiguration(RunContext runContext) throws Exception {
+        var builder = HttpConfiguration.builder();
+        var rProxy = renderProxy(runContext);
+        if (rProxy.isPresent()) {
+            if (rProxy.get().type() == Proxy.Type.SOCKS) {
+                throw new IllegalArgumentException("Data Engineering tasks only support an HTTP proxy (proxy.type: HTTP)");
+            }
+            builder.proxy(proxy);
+        }
+        return builder.build();
+    }
+
     protected String resolveToken(RunContext runContext) throws Exception {
         return bearerToken(runContext);
     }
@@ -153,9 +166,9 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
         }
     }
 
-    private void cancelJobInstance(RunContext runContext, String jobInstanceUrl, String jobInstanceId, String token) {
+    private void cancelJobInstance(RunContext runContext, HttpConfiguration httpConfiguration, String jobInstanceUrl, String jobInstanceId, String token) {
         var logger = runContext.logger();
-        try (var client = HttpClient.builder().runContext(runContext).configuration(HttpConfiguration.builder().build()).build()) {
+        try (var client = HttpClient.builder().runContext(runContext).configuration(httpConfiguration).build()) {
             var response = client.request(HttpRequest.builder()
                 .uri(URI.create(jobInstanceUrl + "/cancel"))
                 .method("POST")
@@ -196,6 +209,8 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
             throw new KilledException("Task was killed before the " + jobType + " job was submitted");
         }
 
+        var httpConfiguration = httpConfiguration(runContext);
+
         var token = resolveToken(runContext);
         var startUrl = URI.create(fabricApiBase() + "/workspaces/" + rWorkspaceId
             + "/items/" + itemId + "/jobs/instances?jobType=" + jobType);
@@ -203,7 +218,7 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
         var body = Map.of("executionData", Map.of("parameters", rParameters));
 
         String locationHeader;
-        try (var client = HttpClient.builder().runContext(runContext).configuration(HttpConfiguration.builder().build()).build()) {
+        try (var client = HttpClient.builder().runContext(runContext).configuration(httpConfiguration).build()) {
             var request = HttpRequest.builder()
                 .uri(startUrl)
                 .method("POST")
@@ -231,7 +246,7 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
             return new JobResult(jobInstanceId, "Running");
         }
 
-        killable.set(() -> cancelJobInstance(runContext, locationHeader, jobInstanceId, token));
+        killable.set(() -> cancelJobInstance(runContext, httpConfiguration, locationHeader, jobInstanceId, token));
 
         // A kill landing between the submit and the line above found nothing to cancel, so dispatch it here.
         if (isCancelled.get()) {
@@ -248,7 +263,7 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
                     + "': the task was killed or the worker is shutting down");
             }
 
-            lastStatus = pollStatus(runContext, locationHeader, token);
+            lastStatus = pollStatus(runContext, httpConfiguration, locationHeader, token);
             logger.debug("{} job '{}' status: {}", jobType, jobInstanceId, lastStatus);
 
             if (STATUS_SUCCEEDED.equals(lastStatus)) {
@@ -268,9 +283,9 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
         return new JobResult(jobInstanceId, lastStatus);
     }
 
-    private String pollStatus(RunContext runContext, String locationUrl, String token) throws Exception {
+    private String pollStatus(RunContext runContext, HttpConfiguration httpConfiguration, String locationUrl, String token) throws Exception {
         var mapper = JacksonMapper.ofJson();
-        try (var client = HttpClient.builder().runContext(runContext).configuration(HttpConfiguration.builder().build()).build()) {
+        try (var client = HttpClient.builder().runContext(runContext).configuration(httpConfiguration).build()) {
             while (true) {
                 var request = HttpRequest.builder()
                     .uri(URI.create(locationUrl))

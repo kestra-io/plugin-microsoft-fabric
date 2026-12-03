@@ -1,6 +1,5 @@
 package io.kestra.plugin.microsoft.fabric.onelake;
 
-import com.azure.storage.file.datalake.DataLakeServiceClientBuilder;
 import io.kestra.core.models.annotations.Example;
 import io.kestra.core.models.annotations.Plugin;
 import io.kestra.core.models.annotations.PluginProperty;
@@ -46,8 +45,6 @@ import lombok.experimental.SuperBuilder;
 )
 public class Delete extends AbstractFabricConnection implements RunnableTask<VoidOutput> {
 
-    private static final String ONELAKE_ENDPOINT = "https://onelake.dfs.fabric.microsoft.com";
-
     @Schema(title = "Workspace ID", description = "Microsoft Fabric workspace GUID")
     @NotNull
     @PluginProperty(group = "main")
@@ -70,16 +67,16 @@ public class Delete extends AbstractFabricConnection implements RunnableTask<Voi
 
     @Override
     public VoidOutput run(RunContext runContext) throws Exception {
+        return withProxyDiagnostics(runContext, () -> execute(runContext));
+    }
+
+    private VoidOutput execute(RunContext runContext) throws Exception {
         var rWorkspaceId = runContext.render(workspaceId).as(String.class).orElseThrow();
         var rItemId = runContext.render(itemId).as(String.class).orElseThrow();
         var rFilePath = stripLeadingSlash(runContext.render(filePath).as(String.class).orElseThrow());
         var rRecursive = runContext.render(recursive).as(Boolean.class).orElse(Boolean.FALSE);
 
-        var credential = credentials(runContext);
-        var serviceClient = new DataLakeServiceClientBuilder()
-            .endpoint(ONELAKE_ENDPOINT)
-            .credential(credential)
-            .buildClient();
+        var serviceClient = oneLakeClient(runContext, credentials(runContext));
 
         var fsClient = serviceClient.getFileSystemClient(rWorkspaceId);
         var fullPath = rItemId + "/Files/" + rFilePath;
