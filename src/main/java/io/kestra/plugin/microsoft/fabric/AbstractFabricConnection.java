@@ -164,11 +164,7 @@ public abstract class AbstractFabricConnection extends Task {
         return false;
     }
 
-    /**
-     * The storage client retries a failed tunnel for about a minute on its own retry policy, which does not
-     * accept a retry condition and walks the cause chain for an IOException: convert the failure inside each
-     * attempt into an exception that carries no cause.
-     */
+    // Storage retries ignore conditions and look for an IOException: strip the cause.
     private static TokenCredential failFastOnProxyFailure(TokenCredential delegate, RenderedProxy rProxy, Logger logger) {
         return new TokenCredential() {
             @Override
@@ -243,11 +239,7 @@ public abstract class AbstractFabricConnection extends Task {
         return new RetryOptions(new ExponentialBackoffOptions()).setShouldRetryCondition(condition);
     }
 
-    /**
-     * Builds the reactor-netty client ourselves instead of passing credentials through ProxyOptions: the Azure
-     * proxy handler is challenge-based (first CONNECT unauthenticated, 407, then retried), whereas Netty's own
-     * handler sends Proxy-Authorization on the first CONNECT.
-     */
+    // Netty sends Proxy-Authorization on the first CONNECT; the Azure proxy handler waits for a 407.
     protected Optional<HttpClient> azureHttpClient(RunContext runContext) throws IllegalVariableEvaluationException {
         return renderProxy(runContext).map(rProxy -> {
             var reactorClient = reactor.netty.http.client.HttpClient.create().proxy(spec -> {
