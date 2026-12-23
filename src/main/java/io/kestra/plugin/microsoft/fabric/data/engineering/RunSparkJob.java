@@ -43,7 +43,7 @@ import lombok.experimental.SuperBuilder;
         Defaults: wait=true, pollFrequency=PT5S, timeout=PT1H.
         """
 )
-public class RunSparkJob extends AbstractEngineering implements RunnableTask<RunSparkJob.Output> {
+public class RunSparkJob extends AbstractRunJob implements RunnableTask<RunSparkJob.Output> {
 
     @Schema(title = "Spark Job Definition ID", description = "Microsoft Fabric Spark Job Definition item GUID within the workspace")
     @NotNull

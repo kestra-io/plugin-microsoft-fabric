@@ -70,7 +70,7 @@ import lombok.experimental.SuperBuilder;
         Defaults: wait=true, pollFrequency=PT5S, timeout=PT1H.
         """
 )
-public class RunPipeline extends AbstractEngineering implements RunnableTask<RunPipeline.Output> {
+public class RunPipeline extends AbstractRunJob implements RunnableTask<RunPipeline.Output> {
 
     @Schema(title = "Pipeline ID", description = "Microsoft Fabric Data Pipeline item GUID")
     @NotNull

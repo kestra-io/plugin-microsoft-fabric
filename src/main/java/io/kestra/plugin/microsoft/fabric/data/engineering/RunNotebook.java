@@ -45,7 +45,7 @@ import lombok.experimental.SuperBuilder;
         Defaults: wait=true, pollFrequency=PT5S, timeout=PT1H.
         """
 )
-public class RunNotebook extends AbstractEngineering implements RunnableTask<RunNotebook.Output> {
+public class RunNotebook extends AbstractRunJob implements RunnableTask<RunNotebook.Output> {
 
     @Schema(title = "Notebook ID", description = "Microsoft Fabric Notebook item GUID within the workspace")
     @NotNull

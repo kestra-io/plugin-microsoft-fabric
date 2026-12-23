@@ -34,6 +34,8 @@ OneLake, Data Engineering and Warehouse tasks accept a `proxy` property (`type`,
 
 `data.engineering.RunPipeline` runs a Fabric Data Factory pipeline — set `workspaceId` and `pipelineId` (both required). It supports the same `wait`, `pollFrequency`, `timeout`, and `parameters` options. The output includes `runId` and `status`.
 
+`data.engineering.WaitForJob` waits for a job instance that already exists, for example one started with `wait: false` — set `workspaceId`, `itemId` and `jobInstanceId` (all required). It never submits a job, so it is safe to retry. It supports `pollFrequency` and `timeout`; set `cancelOnKill: true` to cancel the Fabric job when the task is killed. The output includes `jobInstanceId`, `status`, `failureReason`, `startTimeUtc` and `endTimeUtc`; when the job ends in `Failed`, `Cancelled` or `Deduped` the task fails and keeps these outputs, so an `errors` branch can read `failureReason`.
+
 ### Power BI
 
 `powerbi.RefreshGroupDataset` starts a refresh of a Power BI dataset in a workspace using the Power BI REST API. Set `groupId` (workspace ID) and `datasetId` (dataset ID), in addition to the legacy Azure credentials.

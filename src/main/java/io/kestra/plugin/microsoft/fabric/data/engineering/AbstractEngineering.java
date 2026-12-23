@@ -20,9 +20,7 @@ import java.net.Proxy;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -51,17 +49,7 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
     @PluginProperty(group = "main")
     protected Property<String> workspaceId;
 
-    @Schema(title = "Execution parameters", description = "Key/value parameters passed to the job execution")
-    @Builder.Default
-    @PluginProperty(group = "main")
-    protected Property<Map<String, Object>> parameters = Property.ofValue(new HashMap<>());
-
-    @Schema(title = "Wait for completion", description = "Poll until the job reaches a terminal state; returns the job instance ID immediately when false")
-    @Builder.Default
-    @PluginProperty(group = "execution")
-    protected Property<Boolean> wait = Property.ofValue(Boolean.TRUE);
-
-    @Schema(title = "Poll frequency", description = "Interval between status checks when wait=true")
+    @Schema(title = "Poll frequency", description = "Interval between status checks while waiting for the job")
     @Builder.Default
     @PluginProperty(group = "execution")
     protected Property<Duration> pollFrequency = Property.ofValue(Duration.ofSeconds(5));
@@ -106,7 +94,7 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
         return FABRIC_API_BASE;
     }
 
-    private HttpConfiguration httpConfiguration(RunContext runContext) throws Exception {
+    protected HttpConfiguration httpConfiguration(RunContext runContext) throws Exception {
         var builder = HttpConfiguration.builder();
         var rProxy = renderProxy(runContext);
         if (rProxy.isPresent()) {
@@ -151,7 +139,7 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
     private void dispatchRemoteCancel() {
         var remoteCancel = killable.get();
 
-        // Nothing to cancel yet: leave cancelDispatched unset, or the dispatch from submitAndWait() once the
+        // Nothing to cancel yet: leave cancelDispatched unset, or the dispatch from cancelJobOnKill() once the
         // job instance is known would be silently skipped.
         if (remoteCancel == null || !cancelDispatched.compareAndSet(false, true)) {
             return;
@@ -196,66 +184,42 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
         }
     }
 
-    protected JobResult submitAndWait(RunContext runContext, String itemId, String jobType) throws Exception {
-        var logger = runContext.logger();
+    protected String jobInstancesUrl(String workspaceId, String itemId) {
+        return fabricApiBase() + "/workspaces/" + workspaceId + "/items/" + itemId + "/jobs/instances";
+    }
 
-        var rWorkspaceId = runContext.render(workspaceId).as(String.class).orElseThrow();
-        var rParameters = runContext.render(parameters).asMap(String.class, Object.class);
-        var rWait = runContext.render(wait).as(Boolean.class).orElse(Boolean.TRUE);
-        var rPollFrequency = runContext.render(pollFrequency).as(Duration.class).orElse(Duration.ofSeconds(5));
-        var rTimeout = runContext.render(timeout).as(Duration.class).orElse(Duration.ofHours(1));
+    protected boolean isCancelled() {
+        return isCancelled.get();
+    }
 
-        if (isCancelled.get()) {
-            throw new KilledException("Task was killed before the " + jobType + " job was submitted");
-        }
-
-        var httpConfiguration = httpConfiguration(runContext);
-
-        var token = resolveToken(runContext);
-        var startUrl = URI.create(fabricApiBase() + "/workspaces/" + rWorkspaceId
-            + "/items/" + itemId + "/jobs/instances?jobType=" + jobType);
-
-        var body = Map.of("executionData", Map.of("parameters", rParameters));
-
-        String locationHeader;
-        try (var client = HttpClient.builder().runContext(runContext).configuration(httpConfiguration).build()) {
-            var request = HttpRequest.builder()
-                .uri(startUrl)
-                .method("POST")
-                .addHeader("Authorization", "Bearer " + token)
-                .body(HttpRequest.JsonRequestBody.builder().content(body).build())
-                .build();
-
-            var response = client.request(request, String.class);
-            int status = response.getStatus().getCode();
-            if (status != 202) {
-                throw new RuntimeException("Job submit failed with HTTP " + status + ": " + response.getBody());
-            }
-
-            locationHeader = response.getHeaders().firstValue("Location").orElse(null);
-            if (locationHeader == null) {
-                throw new IllegalStateException("202 response missing Location header");
-            }
-            logger.info("Submitted {} job for item '{}' in workspace '{}', polling {}", jobType, itemId, rWorkspaceId, locationHeader);
-        }
-
-        var jobInstanceId = locationHeader.substring(locationHeader.lastIndexOf('/') + 1);
-
-        // fire-and-forget: the job is meant to outlive the task run, so a kill must not cancel it
-        if (!Boolean.TRUE.equals(rWait)) {
-            return new JobResult(jobInstanceId, "Running");
-        }
-
-        killable.set(() -> cancelJobInstance(runContext, httpConfiguration, locationHeader, jobInstanceId, token));
-
-        // A kill landing between the submit and the line above found nothing to cancel, so dispatch it here.
+    /**
+     * Makes a kill or a worker shutdown cancel this job instance in Fabric. A kill that landed before this call found
+     * nothing to cancel, so it is dispatched here.
+     */
+    protected void cancelJobOnKill(RunContext runContext, HttpConfiguration httpConfiguration, String jobInstanceUrl, String jobInstanceId, String token) {
+        killable.set(() -> cancelJobInstance(runContext, httpConfiguration, jobInstanceUrl, jobInstanceId, token));
         if (isCancelled.get()) {
             dispatchRemoteCancel();
-            throw new KilledException(jobType + " job '" + jobInstanceId + "' was killed before completion");
         }
+    }
 
-        var lastStatus = "Running";
-        var deadline = Instant.now().plus(rTimeout);
+    /**
+     * Polls a job instance until it reaches a terminal state and returns it: {@code Completed}, or one of
+     * {@link #TERMINAL_FAILED}, which the caller reports with {@link #failureMessage}. Throws on timeout and when the
+     * task is killed.
+     */
+    protected JobInstanceResponse pollUntilTerminal(
+        RunContext runContext,
+        HttpConfiguration httpConfiguration,
+        String jobInstanceUrl,
+        String jobInstanceId,
+        String jobType,
+        String token,
+        Duration pollFrequency,
+        Duration timeout
+    ) throws Exception {
+        var logger = runContext.logger();
+        var deadline = Instant.now().plus(timeout);
 
         while (true) {
             if (isCancelled.get()) {
@@ -263,27 +227,31 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
                     + "': the task was killed or the worker is shutting down");
             }
 
-            lastStatus = pollStatus(runContext, httpConfiguration, locationHeader, token);
-            logger.debug("{} job '{}' status: {}", jobType, jobInstanceId, lastStatus);
+            var jobInstance = pollStatus(runContext, httpConfiguration, jobInstanceUrl, token);
+            var status = jobInstance.getStatus();
+            logger.debug("{} job '{}' status: {}", jobType, jobInstanceId, status);
 
-            if (STATUS_SUCCEEDED.equals(lastStatus)) {
-                break;
+            if (STATUS_SUCCEEDED.equals(status)) {
+                logger.info("{} job '{}' completed with status '{}'", jobType, jobInstanceId, status);
+                return jobInstance;
             }
-            if (TERMINAL_FAILED.contains(lastStatus)) {
-                throw new RuntimeException(jobType + " job ended with status: " + lastStatus);
+            if (TERMINAL_FAILED.contains(status)) {
+                return jobInstance;
             }
             if (Instant.now().isAfter(deadline)) {
-                throw new TimeoutException(jobType + " job '" + jobInstanceId + "' did not complete within " + rTimeout + "; last status: " + lastStatus);
+                throw new TimeoutException(jobType + " job '" + jobInstanceId + "' did not complete within " + timeout + "; last status: " + status);
             }
 
-            awaitCancellable(rPollFrequency);
+            awaitCancellable(pollFrequency);
         }
-
-        logger.info("{} job '{}' completed with status '{}'", jobType, jobInstanceId, lastStatus);
-        return new JobResult(jobInstanceId, lastStatus);
     }
 
-    private String pollStatus(RunContext runContext, HttpConfiguration httpConfiguration, String locationUrl, String token) throws Exception {
+    protected static String failureMessage(String jobType, JobInstanceResponse jobInstance) {
+        var reason = jobInstance.failureMessage();
+        return jobType + " job ended with status: " + jobInstance.getStatus() + (reason != null ? " (" + reason + ")" : "");
+    }
+
+    private JobInstanceResponse pollStatus(RunContext runContext, HttpConfiguration httpConfiguration, String locationUrl, String token) throws Exception {
         var mapper = JacksonMapper.ofJson();
         try (var client = HttpClient.builder().runContext(runContext).configuration(httpConfiguration).build()) {
             while (true) {
@@ -304,8 +272,7 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
                 if (response.getStatus().getCode() != 200) {
                     throw new RuntimeException("Status poll failed with HTTP " + response.getStatus().getCode());
                 }
-                var jobInstance = mapper.readValue(response.getBody(), JobInstanceResponse.class);
-                return jobInstance.getStatus();
+                return mapper.readValue(response.getBody(), JobInstanceResponse.class);
             }
         }
     }
@@ -319,5 +286,33 @@ abstract class AbstractEngineering extends AbstractFabricConnection implements W
     static class JobInstanceResponse {
         private String id;
         private String status;
+        private FailureReason failureReason;
+        private String startTimeUtc;
+        private String endTimeUtc;
+
+        JobInstanceResponse(String id, String status) {
+            this(id, status, null, null, null);
+        }
+
+        String failureMessage() {
+            if (failureReason == null) {
+                return null;
+            }
+            if (failureReason.getMessage() != null) {
+                return failureReason.getErrorCode() != null
+                    ? failureReason.getErrorCode() + ": " + failureReason.getMessage()
+                    : failureReason.getMessage();
+            }
+            return failureReason.getErrorCode();
+        }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    @Getter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    static class FailureReason {
+        private String errorCode;
+        private String message;
     }
 }

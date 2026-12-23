@@ -15,6 +15,7 @@ This plugin adds Microsoft Fabric and Power BI tasks to [Kestra](https://kestra.
 | `io.kestra.plugin.microsoft.fabric.data.engineering.RunPipeline` | Run a Fabric Data Pipeline. |
 | `io.kestra.plugin.microsoft.fabric.data.engineering.RunNotebook` | Run a Fabric notebook. |
 | `io.kestra.plugin.microsoft.fabric.data.engineering.RunSparkJob` | Run a Fabric Spark Job Definition. |
+| `io.kestra.plugin.microsoft.fabric.data.engineering.WaitForJob` | Wait for an existing Fabric job instance to finish. |
 | `io.kestra.plugin.microsoft.fabric.onelake.Upload` | Upload a file to OneLake. |
 | `io.kestra.plugin.microsoft.fabric.onelake.Download` | Download a file from OneLake. |
 | `io.kestra.plugin.microsoft.fabric.onelake.Delete` | Delete a file from OneLake. |
