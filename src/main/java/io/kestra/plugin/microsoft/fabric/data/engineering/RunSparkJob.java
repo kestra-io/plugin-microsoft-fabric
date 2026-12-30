@@ -43,7 +43,7 @@ import lombok.experimental.SuperBuilder;
         Defaults: wait=true, pollFrequency=PT5S, timeout=PT1H.
         """
 )
-public class RunSparkJob extends AbstractEngineering implements RunnableTask<RunSparkJob.Output> {
+public class RunSparkJob extends AbstractRunJob implements RunnableTask<RunSparkJob.Output> {
 
     @Schema(title = "Spark Job Definition ID", description = "Microsoft Fabric Spark Job Definition item GUID within the workspace")
     @NotNull
@@ -52,7 +52,7 @@ public class RunSparkJob extends AbstractEngineering implements RunnableTask<Run
 
     @Override
     public Output run(RunContext runContext) throws Exception {
-        var rSparkJobDefinitionId = runContext.render(sparkJobDefinitionId).as(String.class).orElseThrow();
+        var rSparkJobDefinitionId = renderRequired(runContext, sparkJobDefinitionId, "sparkJobDefinitionId");
         var result = submitAndWait(runContext, rSparkJobDefinitionId, "sparkjob");
         return Output.builder()
             .jobInstanceId(result.jobInstanceId())

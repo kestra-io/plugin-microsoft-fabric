@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @KestraTest
 class RunPipelineTest {
@@ -112,6 +113,31 @@ class RunPipelineTest {
     }
 
     @Test
+    void rejectedSubmit_failsWithoutPolling() {
+        var workspaceId = UUID.randomUUID().toString();
+        var pipelineId = UUID.randomUUID().toString();
+        var jobPath = "/v1/workspaces/%s/items/%s/jobs/instances".formatted(workspaceId, pipelineId);
+
+        wireMock.stubFor(post(urlPathEqualTo(jobPath))
+            .willReturn(aResponse().withStatus(403).withBody("{\"errorCode\":\"InsufficientPrivileges\"}")));
+
+        var task = TestableRunPipeline.builder()
+            .id(UUID.randomUUID().toString())
+            .type(RunPipeline.class.getName())
+            .workspaceId(Property.ofValue(workspaceId))
+            .pipelineId(Property.ofValue(pipelineId))
+            .fabricApiBaseOverride("http://localhost:%d/v1".formatted(wireMock.port()))
+            .fakeToken("test-token")
+            .build();
+
+        var error = assertThrows(IllegalStateException.class, () -> task.run(runContextFactory.of()));
+
+        assertThat(error.getMessage(), containsString("HTTP 403"));
+        assertThat(error.getMessage(), containsString("InsufficientPrivileges"));
+        wireMock.verify(1, postRequestedFor(urlPathEqualTo(jobPath)));
+    }
+
+    @Test
     void failedPipeline_throwsException() {
         var workspaceId = UUID.randomUUID().toString();
         var pipelineId = UUID.randomUUID().toString();
@@ -140,7 +166,7 @@ class RunPipelineTest {
             .fakeToken("test-token")
             .build();
 
-        org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> task.run(runContext));
+        assertThrows(RuntimeException.class, () -> task.run(runContext));
     }
 
     @Test
@@ -217,7 +243,7 @@ class RunPipelineTest {
 
         task.kill();
 
-        org.junit.jupiter.api.Assertions.assertThrows(KilledException.class, () -> task.run(runContext));
+        assertThrows(KilledException.class, () -> task.run(runContext));
         wireMock.verify(0, postRequestedFor(urlPathEqualTo(jobPath)));
     }
 

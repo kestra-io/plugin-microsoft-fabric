@@ -70,7 +70,7 @@ import lombok.experimental.SuperBuilder;
         Defaults: wait=true, pollFrequency=PT5S, timeout=PT1H.
         """
 )
-public class RunPipeline extends AbstractEngineering implements RunnableTask<RunPipeline.Output> {
+public class RunPipeline extends AbstractRunJob implements RunnableTask<RunPipeline.Output> {
 
     @Schema(title = "Pipeline ID", description = "Microsoft Fabric Data Pipeline item GUID")
     @NotNull
@@ -79,7 +79,7 @@ public class RunPipeline extends AbstractEngineering implements RunnableTask<Run
 
     @Override
     public Output run(RunContext runContext) throws Exception {
-        var rPipelineId = runContext.render(pipelineId).as(String.class).orElseThrow();
+        var rPipelineId = renderRequired(runContext, pipelineId, "pipelineId");
         var result = submitAndWait(runContext, rPipelineId, "Pipeline");
         return Output.builder()
             .runId(result.jobInstanceId())

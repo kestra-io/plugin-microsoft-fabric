@@ -11,7 +11,7 @@ This is a single-module Gradle plugin. Source packages currently include:
 - `io.kestra.plugin.microsoft.fabric` — shared Fabric connection handling and root plugin metadata.
 - `io.kestra.plugin.microsoft.fabric.onelake` — `Upload`, `Download`, and `Delete`.
 - `io.kestra.plugin.microsoft.fabric.warehouse` — `Query`.
-- `io.kestra.plugin.microsoft.fabric.data.engineering` — `RunPipeline`, `RunNotebook`, and `RunSparkJob`.
+- `io.kestra.plugin.microsoft.fabric.data.engineering` — `RunPipeline`, `RunNotebook`, `RunSparkJob`, and `WaitForJob`.
 - `io.kestra.plugin.microsoft.fabric.powerbi` — `RefreshGroupDataset`, `AbstractPowerBi`, and the refresh response models.
 
 Power BI deliberately uses its own credential request semantics: the token request targets the Microsoft identity platform and requests the Power BI API resource/scope (`https://analysis.windows.net/powerbi/api`), rather than reusing the Fabric REST API token scope.
@@ -26,6 +26,7 @@ Keep the legacy `groupId`, `datasetId`, `wait`, `pollDuration`, `waitDuration`, 
 
 - Use the task's configurable `loginUrl`, `apiUrl`, `oauthResource`, and `oauthScope` properties with WireMock for Power BI REST requests and OAuth token acquisition; tests must not depend on real tenant credentials or test-only subclasses.
 - Cover no-wait and wait behavior, successful and failed refreshes, missing `requestId`, bounded timeout, 401 token renewal, 429 polling throttling, configurable endpoints, and legacy alias metadata.
+- Data Engineering tasks have no configurable token or API endpoint, so their tests use the `Testable*` subclasses to point them at WireMock.
 - Run `./gradlew test` and the repository's full checks before opening a pull request.
 - Guard any future live Azure tests behind explicit environment-based assumptions.
 
